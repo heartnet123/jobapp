@@ -56,6 +56,44 @@ const defaultApplications: JobApplication[] = [];
 const applications = ref<JobApplication[]>([]);
 let notificationInterval: number | undefined;
 
+const applicationSaveTails = new Map<string, Promise<void>>();
+
+async function withApplicationSaveLock<T>(
+  applicationId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previous = applicationSaveTails.get(applicationId) ?? Promise.resolve();
+  let releaseTail!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseTail = resolve;
+  });
+  const tail = previous.then(() => gate);
+  applicationSaveTails.set(applicationId, tail);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    releaseTail();
+    if (applicationSaveTails.get(applicationId) === tail) {
+      applicationSaveTails.delete(applicationId);
+    }
+  }
+}
+
+function mergeDrawerApplicationSave(
+  latest: JobApplication | undefined,
+  incoming: JobApplication,
+): JobApplication {
+  if (!latest) {
+    return incoming;
+  }
+  return {
+    ...latest,
+    ...incoming,
+    id: latest.id,
+  };
+}
+
 async function loadApplications() {
   try {
     applications.value = await fetchJson<JobApplication[]>('/api/applications');
@@ -324,15 +362,22 @@ async function handleSave(updatedApp: JobApplication) {
   const isNew = index === -1;
 
   try {
-    const saved = await saveApplication(updatedApp, isNew);
-    if (isNew) {
-      applications.value.unshift(saved);
-      showToast(`Added entry for ${saved.company}`, 'success');
-    } else {
-      applications.value[index] = saved;
-      showToast(`Updated entry for ${saved.company}`, 'success');
-    }
-    isDrawerOpen.value = false;
+    await withApplicationSaveLock(updatedApp.id, async () => {
+      const latest = applications.value.find((a) => a.id === updatedApp.id);
+      const body = isNew ? updatedApp : mergeDrawerApplicationSave(latest, updatedApp);
+      const saved = await saveApplication(body, isNew);
+      const currentIndex = applications.value.findIndex((a) => a.id === saved.id);
+      if (currentIndex === -1) {
+        applications.value.unshift(saved);
+      } else {
+        applications.value[currentIndex] = saved;
+      }
+      showToast(
+        isNew ? `Added entry for ${saved.company}` : `Updated entry for ${saved.company}`,
+        'success',
+      );
+      isDrawerOpen.value = false;
+    });
   } catch (err) {
     console.error('Failed to save application:', err);
     showToast('Failed to save application. Please try again.', 'error');
@@ -350,31 +395,27 @@ async function handleDelete(id: string) {
 }
 
 async function handleUpdateStage(id: string, newStage: Stage) {
-  const index = applications.value.findIndex((a) => a.id === id);
-  if (index !== -1) {
-    const oldStage = applications.value[index].stage;
-    if (oldStage !== newStage) {
-      const app = applications.value[index];
-      const updatedApp = { ...app, stage: newStage };
-      
-      if (!updatedApp.history) {
-        updatedApp.history = app.history || [];
+  try {
+    await withApplicationSaveLock(id, async () => {
+      const index = applications.value.findIndex((a) => a.id === id);
+      if (index === -1) {
+        return;
       }
-      
-      updatedApp.history = [
-        {
-          id: `log-${Date.now()}-stage-${Math.floor(Math.random() * 10000)}`,
-          timestamp: new Date().toISOString(),
-          type: 'stage_change',
-          message: `Stage moved from ${oldStage} → ${newStage}`
-        },
-        ...updatedApp.history
-      ];
-      
-      applications.value[index] = updatedApp;
-      showToast(`${updatedApp.company} stage moved from ${oldStage} → ${newStage}`, 'success');
-      await saveApplication(updatedApp, false);
-    }
+      const app = applications.value[index];
+      const oldStage = app.stage;
+      if (oldStage === newStage) {
+        return;
+      }
+      const saved = await saveApplication({ ...app, stage: newStage }, false);
+      const savedIndex = applications.value.findIndex((a) => a.id === id);
+      if (savedIndex !== -1) {
+        applications.value[savedIndex] = saved;
+      }
+      showToast(`${saved.company} stage moved from ${oldStage} → ${newStage}`, 'success');
+    });
+  } catch (err) {
+    console.error('Failed to update stage:', err);
+    showToast('Failed to update stage. Please try again.', 'error');
   }
 }
 
@@ -447,29 +488,22 @@ function toggleNotificationsDropdown() {
 }
 
 async function dismissReminder(appId: string) {
-  const index = applications.value.findIndex((app) => app.id === appId);
-  if (index !== -1) {
-    const app = applications.value[index];
-    const updatedApp = { ...app };
-    delete updatedApp.reminderDate;
-    
-    if (!updatedApp.history) {
-      updatedApp.history = app.history || [];
-    }
-    
-    updatedApp.history = [
-      {
-        id: `log-${Date.now()}-reminderDate-${Math.floor(Math.random() * 10000)}`,
-        timestamp: new Date().toISOString(),
-        type: 'field_edit',
-        message: `Follow-up reminder cleared`
-      },
-      ...updatedApp.history
-    ];
-    
-    applications.value[index] = updatedApp;
-    showToast(`Reminder cleared for ${app.company}`, 'info');
-    await saveApplication(updatedApp, false);
+  try {
+    await withApplicationSaveLock(appId, async () => {
+      const index = applications.value.findIndex((app) => app.id === appId);
+      if (index === -1) {
+        return;
+      }
+      const app = applications.value[index];
+      const body = { ...app };
+      delete body.reminderDate;
+      const saved = await saveApplication(body, false);
+      applications.value[index] = saved;
+      showToast(`Reminder cleared for ${saved.company}`, 'info');
+    });
+  } catch (err) {
+    console.error('Failed to clear reminder:', err);
+    showToast('Failed to clear reminder. Please try again.', 'error');
   }
 }
 
