@@ -46,29 +46,16 @@ for (const envPath of [
   }
 }
 import { createApplicationsRouter } from "./routes/applicationsRouter.ts";
+import {
+  createAutomationRouter,
+  registerCodexAuthCallback,
+} from "./routes/automationRouter.ts";
 import { extractTextFromPdf, parseResumeText } from "./resumeParser";
 import {
-  abortEmailAutomationScan,
-  applyAutomationQueueItem,
   canStartGmailAutomation,
-  ClassifierConnectionError,
-  createCodexConnectUrl,
-  createGmailConnectUrl,
   ensureEmailAutomationTables,
-  getAutomationStatus,
-  getCodexStatus,
-  handleCodexOAuthCallback,
-  handleGmailOAuthCallback,
-  ignoreAutomationQueueItem,
-  importCodexCliAuth,
   isAutomationPollingEnabled,
-  linkAutomationQueueItem,
-  listAutomationQueue,
   runEmailAutomationScan,
-  setAutomationPollingEnabled,
-  setSetting,
-  streamCodexResponse,
-  testClassifierConnection,
 } from "./automation/emailAutomationService";
 import { validateNimEnvConfig } from "./automation/nimClassifier";
 
@@ -191,6 +178,15 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api", createApplicationsRouter({ getDb: () => db, withWriteLock }));
+app.use(
+  "/api",
+  createAutomationRouter({
+    getDb: () => db,
+    withWriteLock,
+    oauthSuccessHtml,
+  }),
+);
+registerCodexAuthCallback(app, { getDb: () => db, oauthSuccessHtml });
 // POST /api/parse-resume - Parse PDF resume base64 string
 app.post("/api/parse-resume", async (req, res) => {
   try {
@@ -317,302 +313,6 @@ app.delete("/api/profiles/:id", async (req, res) => {
   } catch (error: any) {
     console.error("Error deleting profile:", error);
     res.status(500).json({ error: error.message });
-  }
-});
-
-// GET /api/gmail/connect - Get the Google OAuth URL for local Gmail connection
-app.get("/api/gmail/connect", async (req, res) => {
-  try {
-    const authUrl = await createGmailConnectUrl(db);
-    res.json({ authUrl });
-  } catch (error: any) {
-    console.error("Error creating Gmail OAuth URL:", error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// GET /api/gmail/oauth/callback - Complete Google OAuth flow
-app.get("/api/gmail/oauth/callback", async (req, res) => {
-  try {
-    const code = typeof req.query.code === "string" ? req.query.code : "";
-    const state = typeof req.query.state === "string" ? req.query.state : "";
-    if (!code || !state) {
-      return res.status(400).send("Missing Gmail OAuth code or state");
-    }
-
-    await handleGmailOAuthCallback(db, code, state);
-    res.send(oauthSuccessHtml("Gmail"));
-  } catch (error: any) {
-    console.error("Error completing Gmail OAuth:", error);
-    res.status(500).send(`Gmail connection failed: ${error.message}`);
-  }
-});
-
-// GET /api/codex/connect - Get the ChatGPT Plus / Codex OAuth URL
-app.get("/api/codex/connect", async (req, res) => {
-  try {
-    const authUrl = await createCodexConnectUrl(db);
-    res.json({ authUrl });
-  } catch (error: any) {
-    console.error("Error creating Codex OAuth URL:", error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-async function completeCodexOAuth(req: express.Request, res: express.Response) {
-  try {
-    const code = typeof req.query.code === "string" ? req.query.code : "";
-    const state = typeof req.query.state === "string" ? req.query.state : "";
-    if (!code || !state) {
-      return res.status(400).send("Missing Codex OAuth code or state");
-    }
-
-    await handleCodexOAuthCallback(db, code, state);
-    res.send(oauthSuccessHtml("ChatGPT Plus"));
-  } catch (error: any) {
-    console.error("Error completing Codex OAuth:", error);
-    res.status(500).send(`Codex connection failed: ${error.message}`);
-  }
-}
-
-// GET /auth/callback - Official Codex CLI-compatible OAuth callback path
-app.get("/auth/callback", completeCodexOAuth);
-
-// GET /api/codex/oauth/callback - Backward-compatible local callback path
-app.get("/api/codex/oauth/callback", completeCodexOAuth);
-
-// POST /api/codex/import-cli-auth - Import local Codex CLI ChatGPT auth cache
-app.post("/api/codex/import-cli-auth", async (req, res) => {
-  try {
-    await importCodexCliAuth(db);
-    res.json(await getCodexStatus(db));
-  } catch (error: any) {
-    console.error("Error importing Codex CLI auth:", error.message);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// GET /api/codex/status - Get ChatGPT Plus / Codex connection status
-app.get("/api/codex/status", async (req, res) => {
-  try {
-    res.json(await getCodexStatus(db));
-  } catch (error: any) {
-    console.error("Error fetching Codex status:", error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// POST /api/codex/responses - Proxy OpenAI Responses API streaming with stored Codex OAuth token
-app.post("/api/codex/responses", async (req, res) => {
-  try {
-    if (!req.body || !Object.prototype.hasOwnProperty.call(req.body, "input")) {
-      return res.status(400).json({ error: "Missing required field (input)" });
-    }
-
-    const upstream = await streamCodexResponse(db, req.body);
-    res.status(upstream.status);
-    res.setHeader(
-      "Content-Type",
-      upstream.headers.get("content-type") || "text/event-stream",
-    );
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-
-    if (!upstream.body) {
-      return res.end();
-    }
-
-    const reader = upstream.body.getReader();
-    let clientGone = false;
-    res.on("close", () => {
-      clientGone = true;
-      void reader.cancel().catch(() => {});
-    });
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done || clientGone) break;
-      res.write(Buffer.from(value));
-    }
-    if (!clientGone) res.end();
-  } catch (error: any) {
-    console.error("Error streaming Codex response:", error);
-    if (!res.headersSent) {
-      res.status(500).json({ error: error.message });
-    } else {
-      res.end();
-    }
-  }
-});
-
-// GET /api/automation/status - Get Gmail automation health and counters
-app.get("/api/automation/status", async (req, res) => {
-  try {
-    res.json(await getAutomationStatus(db));
-  } catch (error: any) {
-    console.error("Error fetching automation status:", error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// PATCH /api/automation/settings - Update automation runtime settings
-app.patch("/api/automation/settings", async (req, res) => {
-  try {
-    const { pollingEnabled, classifierProvider, classifierModel, nimApiKey, nimEndpointPath } = req.body;
-
-    if (pollingEnabled !== undefined) {
-      if (typeof pollingEnabled !== "boolean") {
-        return res
-          .status(400)
-          .json({ error: "pollingEnabled must be a boolean" });
-      }
-      await setAutomationPollingEnabled(db, pollingEnabled);
-    }
-
-    if (classifierProvider !== undefined) {
-      if (classifierProvider !== "nim" && classifierProvider !== "codex") {
-        return res
-          .status(400)
-          .json({ error: 'classifierProvider must be "nim" or "codex"' });
-      }
-      await setSetting(db, "classifier_provider", classifierProvider);
-    }
-
-    if (classifierModel !== undefined) {
-      if (typeof classifierModel !== "string") {
-        return res
-          .status(400)
-          .json({ error: "classifierModel must be a string" });
-      }
-      await setSetting(db, "classifier_model", classifierModel);
-    }
-
-    if (nimApiKey !== undefined) {
-      if (typeof nimApiKey !== "string") {
-        return res.status(400).json({ error: "nimApiKey must be a string" });
-      }
-      await setSetting(db, "nim_api_key", nimApiKey);
-    }
-
-    if (nimEndpointPath !== undefined) {
-      if (typeof nimEndpointPath !== "string") {
-        return res.status(400).json({ error: "nimEndpointPath must be a string" });
-      }
-      await setSetting(db, "nim_endpoint_path", nimEndpointPath);
-    }
-
-    if (classifierProvider !== undefined || classifierModel !== undefined || nimApiKey !== undefined || nimEndpointPath !== undefined) {
-      await setSetting(db, "last_scan_error", "");
-    }
-
-    res.json(await getAutomationStatus(db));
-  } catch (error: any) {
-    console.error("Error updating automation settings:", error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// POST /api/automation/test-classifier - Verify selected classifier provider/model
-app.post("/api/automation/test-classifier", async (req, res) => {
-  try {
-    const { classifierProvider, classifierModel, nimApiKey, nimEndpointPath } = req.body || {};
-
-    if (classifierProvider !== "nim" && classifierProvider !== "codex") {
-      return res
-        .status(400)
-        .json({ error: 'classifierProvider must be "nim" or "codex"' });
-    }
-    if (typeof classifierModel !== "string" || !classifierModel.trim()) {
-      return res.status(400).json({ error: "classifierModel must be a non-empty string" });
-    }
-
-    res.json(
-      await testClassifierConnection(db, {
-        provider: classifierProvider,
-        model: classifierModel,
-        nimApiKey,
-        nimEndpointPath,
-      }),
-    );
-  } catch (error: any) {
-    console.error("Error testing classifier connection:", error);
-    if (error instanceof ClassifierConnectionError) {
-      return res.status(error.statusCode).json({ error: error.message });
-    }
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// POST /api/automation/scan - Manually run one Gmail automation scan
-app.post("/api/automation/scan", async (req, res) => {
-  try {
-    const result = await runEmailAutomationScan(db);
-    res.json(result);
-  } catch (error: any) {
-    console.error("Error running automation scan:", error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// POST /api/automation/abort-scan - Abort the currently running manual or scheduled scan
-app.post("/api/automation/abort-scan", async (req, res) => {
-  try {
-    abortEmailAutomationScan();
-    res.json({ status: "aborting" });
-  } catch (error: any) {
-    console.error("Error aborting scan:", error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// GET /api/automation/queue - Get uncertain/pending automation items
-app.get("/api/automation/queue", async (req, res) => {
-  try {
-    res.json(await listAutomationQueue(db));
-  } catch (error: any) {
-    console.error("Error fetching automation queue:", error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// POST /api/automation/queue/:id/apply - Apply a proposed automation action
-app.post("/api/automation/queue/:id/apply", async (req, res) => {
-  try {
-    await withWriteLock(() => applyAutomationQueueItem(db, req.params.id));
-    res.json({ status: "applied" });
-  } catch (error: any) {
-    console.error("Error applying automation queue item:", error);
-    res.status(400).json({ error: error.message });
-  }
-});
-
-// POST /api/automation/queue/:id/ignore - Ignore an automation queue item
-app.post("/api/automation/queue/:id/ignore", async (req, res) => {
-  try {
-    await withWriteLock(() => ignoreAutomationQueueItem(db, req.params.id));
-    res.json({ status: "ignored" });
-  } catch (error: any) {
-    console.error("Error ignoring automation queue item:", error);
-    res.status(400).json({ error: error.message });
-  }
-});
-
-// POST /api/automation/queue/:id/link - Link a queued email to an existing application
-app.post("/api/automation/queue/:id/link", async (req, res) => {
-  try {
-    const applicationId =
-      typeof req.body?.applicationId === "string" ? req.body.applicationId : "";
-    if (!applicationId) {
-      return res
-        .status(400)
-        .json({ error: "Missing required field (applicationId)" });
-    }
-    await withWriteLock(() =>
-      linkAutomationQueueItem(db, req.params.id, applicationId),
-    );
-    res.json({ status: "applied" });
-  } catch (error: any) {
-    console.error("Error linking automation queue item:", error);
-    res.status(400).json({ error: error.message });
   }
 });
 
