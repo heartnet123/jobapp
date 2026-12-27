@@ -17,6 +17,7 @@ import {
   type GmailAutomationStatus,
   type GmailMessageEvidence,
 } from "@jobapp/shared";
+import { mapApplicationRow } from "../domain/mapApplicationRow.ts";
 import {
   buildRedactedEmailContent,
   extractSenderDomain,
@@ -107,28 +108,9 @@ function jwtExpiresAt(jwt: string): number | undefined {
   }
 }
 
-function parseApplicationRow(row: any): JobApplication {
-  return {
-    id: row.id,
-    company: row.company,
-    role: row.role,
-    stage: row.stage,
-    date: row.date,
-    salary: row.salary,
-    location: row.location,
-    workMode: row.workMode,
-    url: row.url,
-    notes: row.notes,
-    reminderDate: row.reminderDate || undefined,
-    checklist: JSON.parse(row.checklist),
-    contacts: JSON.parse(row.contacts),
-    history: JSON.parse(row.history),
-  };
-}
-
 async function getApplications(db: SqliteDb): Promise<JobApplication[]> {
   const rows = await db.all("SELECT * FROM applications");
-  return rows.map(parseApplicationRow);
+  return rows.map((row) => mapApplicationRow(row as Record<string, unknown>));
 }
 
 async function insertApplication(
@@ -1098,7 +1080,7 @@ export async function applyAutomationQueueItem(
     if (!row) throw new Error("Matched application was not found");
     await markRejectedFromEmail(
       db,
-      parseApplicationRow(row),
+      mapApplicationRow(row as Record<string, unknown>),
       item.evidence,
       item.decision,
     );
@@ -1137,7 +1119,7 @@ export async function linkAutomationQueueItem(
   ]);
   if (!row) throw new Error("Linked application was not found");
 
-  const application = parseApplicationRow(row);
+  const application = mapApplicationRow(row as Record<string, unknown>);
   if (
     item.decision.category === "rejection" ||
     item.decision.category === "closed_or_expired"

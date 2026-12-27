@@ -13,7 +13,7 @@ Personal career pipeline tracker and automated job search assistant with local-f
 - **Privacy First (Local Redaction)**: Scrubs sensitive personal identifiable information (PII) before sending message snippets to AI models.
 - **Human-in-the-Loop Review**: Staging queue for ambiguous emails before modifying application records.
 - **PDF Resume Parsing**: Ingests PDF resumes locally using `pdf-parse` to populate candidate profile records.
-- **Live Notifications**: WebSocket push updates keep frontend views synchronized with backend polling actions.
+- **Backend WebSocket (daemon handshake)**: The API daemon exposes a WebSocket endpoint for health/handshake; the Vue UI loads application data over REST and refreshes after saves and automation actions.
 
 ---
 

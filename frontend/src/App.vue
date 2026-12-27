@@ -4,8 +4,9 @@ import { useRouter, useRoute } from 'vue-router';
 import type { JobApplication, Stage, Contact } from '@jobapp/shared';
 import ApplicationDrawer from './components/ApplicationDrawer.vue';
 import Toast from './components/Toast.vue';
-import { STAGE_ICONS } from '@jobapp/shared';
-import { getTodayString, isReminderDue, stageClass, detectChangesAndGenerateLogs } from './utils';
+import { STAGE_ICONS, STAGES } from '@jobapp/shared';
+import { getTodayString, isReminderDue, stageClass } from './utils';
+import { fetchJson } from './api/client';
 
 // Active User Profile info for sidebar & header
 const activeProfileName = ref('John Doe');
@@ -111,17 +112,14 @@ onUnmounted(() => {
   document.removeEventListener('keydown', handleNotificationKeydown);
 });
 
-async function saveApplication(appData: JobApplication, isNew: boolean) {
+async function saveApplication(appData: JobApplication, isNew: boolean): Promise<JobApplication> {
   const url = isNew ? '/api/applications' : `/api/applications/${appData.id}`;
   const method = isNew ? 'POST' : 'PUT';
-  const res = await fetch(url, {
+  return fetchJson<JobApplication>(url, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(appData),
   });
-  if (!res.ok) {
-    throw new Error(`Failed to save to SQLite: ${res.statusText}`);
-  }
 }
 
 async function deleteApplication(id: string) {
@@ -172,7 +170,7 @@ function setView(view: ViewLabel) {
 // -------------------------------------------------------------
 // FILTER, SEARCH, & SORT LOGIC
 // -------------------------------------------------------------
-const tabs = ['All', 'Applied', 'Take-home', 'Interview', 'Offer', 'Rejected'] as const;
+const tabs = ['All', ...STAGES] as const;
 type Tab = (typeof tabs)[number];
 
 const activeTab = ref<Tab>('All');
@@ -337,38 +335,20 @@ async function handleSave(updatedApp: JobApplication) {
   const index = applications.value.findIndex((a) => a.id === updatedApp.id);
   const isNew = index === -1;
 
-  if (!isNew) {
-    // Update existing record
-    const oldApp = applications.value[index];
-    const newLogs = detectChangesAndGenerateLogs(oldApp, updatedApp);
-    
-    if (newLogs.length > 0) {
-      if (!updatedApp.history) {
-        updatedApp.history = oldApp.history || [];
-      }
-      updatedApp.history = [...newLogs, ...updatedApp.history];
-    } else if (oldApp.history && !updatedApp.history) {
-      updatedApp.history = oldApp.history;
+  try {
+    const saved = await saveApplication(updatedApp, isNew);
+    if (isNew) {
+      applications.value.unshift(saved);
+      showToast(`Added entry for ${saved.company}`, 'success');
+    } else {
+      applications.value[index] = saved;
+      showToast(`Updated entry for ${saved.company}`, 'success');
     }
-    
-    applications.value[index] = updatedApp;
-    showToast(`Updated entry for ${updatedApp.company}`, 'success');
-  } else {
-    // Create new record
-    updatedApp.history = [
-      {
-        id: `log-${Date.now()}-creation-${Math.floor(Math.random() * 10000)}`,
-        timestamp: new Date().toISOString(),
-        type: 'creation',
-        message: `Opportunity tracked for ${updatedApp.company} at stage ${updatedApp.stage}`
-      }
-    ];
-    applications.value.unshift(updatedApp);
-    showToast(`Added entry for ${updatedApp.company}`, 'success');
+    isDrawerOpen.value = false;
+  } catch (err) {
+    console.error('Failed to save application:', err);
+    showToast('Failed to save application. Please try again.', 'error');
   }
-
-  isDrawerOpen.value = false;
-  await saveApplication(updatedApp, isNew);
 }
 
 async function handleDelete(id: string) {
