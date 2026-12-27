@@ -172,6 +172,16 @@ export function validateApplicationBody(
     return { ok: false, status: 400, body: oversizedFieldsError(oversizedFields) };
   }
 
+  if (!Array.isArray(record.checklist)) {
+    return { ok: false, status: 400, body: { error: 'checklist must be an array' } };
+  }
+  if (record.contacts !== undefined && !Array.isArray(record.contacts)) {
+    return { ok: false, status: 400, body: { error: 'contacts must be an array' } };
+  }
+  if (record.history !== undefined && !Array.isArray(record.history)) {
+    return { ok: false, status: 400, body: { error: 'history must be an array' } };
+  }
+
   return { ok: true, data: record };
 }
 

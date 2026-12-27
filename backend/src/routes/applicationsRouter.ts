@@ -255,18 +255,23 @@ export function createApplicationsRouter({ getDb, withWriteLock }: ApplicationsR
       }
 
       const db = getDb();
-      const existingRow = await db.get('SELECT * FROM applications WHERE id = ?', [id]);
-      if (!existingRow) {
+      const outcome = await withWriteLock(async () => {
+        const existingRow = await db.get('SELECT * FROM applications WHERE id = ?', [id]);
+        if (!existingRow) {
+          return { found: false as const };
+        }
+
+        const oldApp = mapApplicationRow(existingRow as Record<string, unknown>);
+        const appData = mergeUpdateHistory(oldApp, req.body as JobApplication);
+        await updateApplicationRow(db, id, appData);
+        return { found: true as const, appData };
+      });
+
+      if (!outcome.found) {
         return res.status(404).json({ error: `Application with ID ${id} not found` });
       }
 
-      const oldApp = mapApplicationRow(existingRow as Record<string, unknown>);
-      const incoming = req.body as JobApplication;
-      const appData = mergeUpdateHistory(oldApp, incoming);
-
-      await withWriteLock(() => updateApplicationRow(db, id, appData));
-
-      res.json(appData);
+      res.json(outcome.appData);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('Error updating application:', error);

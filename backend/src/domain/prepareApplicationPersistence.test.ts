@@ -85,6 +85,20 @@ describe('prepareApplicationPersistence', () => {
     expect(result.history?.[0]?.type).toBe('note_update');
   });
 
+  it('repairs malformed stored collections before merging history', () => {
+    const oldApp = baseApp({
+      checklist: {} as unknown as JobApplication['checklist'],
+      history: [{ id: 'log-old', timestamp: '2026-01-01T00:00:00.000Z', type: 'creation', message: 'Tracked' }],
+    });
+    const incoming = baseApp({ notes: 'Updated note', checklist: [] });
+
+    const result = mergeUpdateHistory(oldApp, incoming);
+
+    expect(Array.isArray(result.checklist)).toBe(true);
+    expect(result.history?.some((entry) => entry.id === 'log-old')).toBe(true);
+    expect(result.history?.[0]?.type).toBe('note_update');
+  });
+
   it('returns unchanged history when no fields differ', () => {
     const oldApp = baseApp({
       history: [

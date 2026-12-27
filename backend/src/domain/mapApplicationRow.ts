@@ -2,10 +2,13 @@ import type { JobApplication } from '@jobapp/shared';
 
 export function mapApplicationRow(row: Record<string, unknown>): JobApplication {
   const jsonArray = (value: unknown, fallback: string) => {
+    let parsed: unknown;
     if (typeof value === 'string') {
-      return JSON.parse(value || fallback);
+      parsed = JSON.parse(value || fallback);
+    } else {
+      parsed = value ?? JSON.parse(fallback);
     }
-    return value ?? JSON.parse(fallback);
+    return Array.isArray(parsed) ? parsed : [];
   };
 
   return {

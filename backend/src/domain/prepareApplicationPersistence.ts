@@ -14,16 +14,27 @@ export function withCreationHistoryIfMissing(app: JobApplication): JobApplicatio
   };
 }
 
+function withArrayCollections(app: JobApplication): JobApplication {
+  return {
+    ...app,
+    checklist: Array.isArray(app.checklist) ? app.checklist : [],
+    contacts: Array.isArray(app.contacts) ? app.contacts : [],
+    history: Array.isArray(app.history) ? app.history : [],
+  };
+}
+
 export function mergeUpdateHistory(
   oldApp: JobApplication,
   incoming: JobApplication,
 ): JobApplication {
-  const newLogs = detectChangesAndGenerateLogs(oldApp, incoming);
-  const baseHistory = oldApp.history ?? [];
+  const previous = withArrayCollections(oldApp);
+  const next = withArrayCollections(incoming);
+  const newLogs = detectChangesAndGenerateLogs(previous, next);
+  const baseHistory = previous.history ?? [];
 
   if (newLogs.length === 0) {
-    return { ...incoming, history: baseHistory };
+    return { ...next, history: baseHistory };
   }
 
-  return { ...incoming, history: [...newLogs, ...baseHistory] };
+  return { ...next, history: [...newLogs, ...baseHistory] };
 }
