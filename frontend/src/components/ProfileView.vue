@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, watch, nextTick } from 'vue';
-import type { UserProfile } from '@jobapp/shared';
+import type { ImportResult, UserProfile } from '@jobapp/shared';
+import { fetchJson } from '../api/client';
 
 const emit = defineEmits<{
   (e: 'update-active-profile', profileName: string, profileTitle: string): void;
@@ -118,7 +119,7 @@ async function executeImport() {
   if (!importFileParsed.value) return;
   isImporting.value = true;
   try {
-    const res = await fetch('/api/import', {
+    const result = await fetchJson<ImportResult>('/api/import', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -126,11 +127,6 @@ async function executeImport() {
         applications: importFileParsed.value.applications,
       }),
     });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(errData.error || 'Import failed');
-    }
-    const result = await res.json();
     emit('applications-changed');
     importFeedback.value = {
       type: 'success',
@@ -156,26 +152,21 @@ function cancelImport() {
 // Load profiles
 async function fetchProfiles() {
   try {
-    const res = await fetch('/api/profiles');
-    if (res.ok) {
-      profiles.value = await res.json();
-      
-      // Select active profile from localStorage or select the first one
-      const storedActiveId = localStorage.getItem('active_profile_id');
-      if (profiles.value.length > 0) {
-        const found = profiles.value.find(p => p.id === storedActiveId);
-        if (found) {
-          activeProfileId.value = found.id;
-          selectedProfile.value = { ...found };
-        } else {
-          activeProfileId.value = profiles.value[0].id;
-          selectedProfile.value = { ...profiles.value[0] };
-        }
-        isNewMode.value = false;
+    profiles.value = await fetchJson<UserProfile[]>('/api/profiles');
+
+    const storedActiveId = localStorage.getItem('active_profile_id');
+    if (profiles.value.length > 0) {
+      const found = profiles.value.find((p) => p.id === storedActiveId);
+      if (found) {
+        activeProfileId.value = found.id;
+        selectedProfile.value = { ...found };
       } else {
-        // No profiles, trigger new profile mode automatically
-        triggerNewProfile();
+        activeProfileId.value = profiles.value[0].id;
+        selectedProfile.value = { ...profiles.value[0] };
       }
+      isNewMode.value = false;
+    } else {
+      triggerNewProfile();
     }
   } catch (err) {
     console.error('Error fetching profiles:', err);
@@ -246,29 +237,25 @@ async function handleSave() {
 
   try {
     selectedProfile.value.updatedAt = new Date().toISOString();
-    const res = await fetch('/api/profiles', {
+    const saved = await fetchJson<UserProfile>('/api/profiles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(selectedProfile.value)
+      body: JSON.stringify(selectedProfile.value),
     });
 
-    if (res.ok) {
-      const saved: UserProfile = await res.json();
-      showSuccessMsg.value = `Successfully saved profile for ${saved.fullName}!`;
-      setTimeout(() => { showSuccessMsg.value = ''; }, 3000);
+    showSuccessMsg.value = `Successfully saved profile for ${saved.fullName}!`;
+    setTimeout(() => {
+      showSuccessMsg.value = '';
+    }, 3000);
 
-      // Refresh list
-      await fetchProfiles();
-      activeProfileId.value = saved.id;
-      isNewMode.value = false;
-      emit('update-active-profile', saved.fullName, saved.title);
-    } else {
-      const err = await res.json();
-      alert(`Save failed: ${err.error || 'Unknown error'}`);
-    }
-  } catch (err) {
+    await fetchProfiles();
+    activeProfileId.value = saved.id;
+    isNewMode.value = false;
+    emit('update-active-profile', saved.fullName, saved.title);
+  } catch (err: unknown) {
     console.error('Error saving profile:', err);
-    alert('Save failed due to connection error.');
+    const message = err instanceof Error ? err.message : 'Save failed due to connection error.';
+    alert(`Save failed: ${message}`);
   }
 }
 
@@ -278,25 +265,23 @@ async function handleDelete() {
   if (!confirm(`Are you sure you want to delete profile for ${selectedProfile.value.fullName}?`)) return;
 
   try {
-    const res = await fetch(`/api/profiles/${selectedProfile.value.id}`, {
-      method: 'DELETE'
-    });
+    await fetchJson(`/api/profiles/${selectedProfile.value.id}`, { method: 'DELETE' });
 
-    if (res.ok) {
-      showSuccessMsg.value = 'Profile deleted successfully.';
-      setTimeout(() => { showSuccessMsg.value = ''; }, 3000);
-      
-      localStorage.removeItem('active_profile_id');
-      await fetchProfiles();
-      
-      if (profiles.value.length === 0) {
-        emit('update-active-profile', 'John Doe', 'Professional Pro');
-      }
-    } else {
-      alert('Delete failed.');
+    showSuccessMsg.value = 'Profile deleted successfully.';
+    setTimeout(() => {
+      showSuccessMsg.value = '';
+    }, 3000);
+
+    localStorage.removeItem('active_profile_id');
+    await fetchProfiles();
+
+    if (profiles.value.length === 0) {
+      emit('update-active-profile', 'John Doe', 'Professional Pro');
     }
-  } catch (err) {
+  } catch (err: unknown) {
     console.error('Error deleting profile:', err);
+    const message = err instanceof Error ? err.message : 'Delete failed.';
+    alert(message);
   }
 }
 
@@ -344,50 +329,46 @@ async function processFile(file: File) {
         parsingMessage.value = 'Uploading PDF & extracting raw text...';
 
         try {
-          const res = await fetch('/api/parse-resume', {
+          const data = await fetchJson<{
+            text: string;
+            parsed?: Partial<Pick<UserProfile, 'fullName' | 'title' | 'email' | 'phone' | 'bio'>>;
+          }>('/api/parse-resume', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ resumeFile: dataUrl })
+            body: JSON.stringify({ resumeFile: dataUrl }),
           });
 
-          if (res.ok) {
-            const data = await res.json();
-            
-            // Populate raw text
-            selectedProfile.value.resumeText = data.text || '';
-            
-            // Populate parsed fields
-            if (data.parsed) {
-              parsingMessage.value = 'Analyzing content & mapping fields...';
-              
-              if (data.parsed.fullName) {
-                selectedProfile.value.fullName = data.parsed.fullName;
-                extractedFields.value.fullName = true;
-              }
-              if (data.parsed.title) {
-                selectedProfile.value.title = data.parsed.title;
-                extractedFields.value.title = true;
-              }
-              if (data.parsed.email) {
-                selectedProfile.value.email = data.parsed.email;
-                extractedFields.value.email = true;
-              }
-              if (data.parsed.phone) {
-                selectedProfile.value.phone = data.parsed.phone;
-                extractedFields.value.phone = true;
-              }
-              if (data.parsed.bio) {
-                selectedProfile.value.bio = data.parsed.bio;
-                extractedFields.value.bio = true;
-              }
+          selectedProfile.value.resumeText = data.text || '';
+
+          if (data.parsed) {
+            parsingMessage.value = 'Analyzing content & mapping fields...';
+
+            if (data.parsed.fullName) {
+              selectedProfile.value.fullName = data.parsed.fullName;
+              extractedFields.value.fullName = true;
             }
-          } else {
-            const err = await res.json();
-            alert(`Text extraction failed: ${err.error || 'Unknown error'}`);
+            if (data.parsed.title) {
+              selectedProfile.value.title = data.parsed.title;
+              extractedFields.value.title = true;
+            }
+            if (data.parsed.email) {
+              selectedProfile.value.email = data.parsed.email;
+              extractedFields.value.email = true;
+            }
+            if (data.parsed.phone) {
+              selectedProfile.value.phone = data.parsed.phone;
+              extractedFields.value.phone = true;
+            }
+            if (data.parsed.bio) {
+              selectedProfile.value.bio = data.parsed.bio;
+              extractedFields.value.bio = true;
+            }
           }
-        } catch (err) {
+        } catch (err: unknown) {
           console.error('Error calling parse-resume API:', err);
-          alert('Failed to extract text due to a connection or server error.');
+          const message =
+            err instanceof Error ? err.message : 'Failed to extract text due to a connection or server error.';
+          alert(`Text extraction failed: ${message}`);
         } finally {
           isParsing.value = false;
         }

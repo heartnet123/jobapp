@@ -8,16 +8,7 @@ import {
   mergeUpdateHistory,
   withCreationHistoryIfMissing,
 } from '../domain/prepareApplicationPersistence.ts';
-import {
-  APPLICATION_REQUIRED_FIELDS,
-  invalidApplicationEnumFields,
-  isValidChecklistItem,
-  isValidContactItem,
-  isValidHistoryItem,
-  missingRequiredStringFields,
-  oversizedApplicationStringFields,
-  validateApplicationBody,
-} from '../domain/validateApplication.ts';
+import { validateApplicationBody, validateImportApplicationRecords } from '../domain/validateApplication.ts';
 
 type SqliteDb = Database<sqlite3.Database, sqlite3.Statement>;
 
@@ -149,73 +140,9 @@ export function createApplicationsRouter({ getDb, withWriteLock }: ApplicationsR
         return res.status(400).json({ error: 'Missing applications array in export envelope' });
       }
 
-      for (let i = 0; i < rawApps.length; i++) {
-        const item = rawApps[i] as Record<string, unknown>;
-        if (!item || typeof item !== 'object' || Array.isArray(item)) {
-          return res.status(400).json({
-            error: `Record [${i}] must be an object`,
-          });
-        }
-        const missing = missingRequiredStringFields(item, APPLICATION_REQUIRED_FIELDS);
-        if (missing.length > 0) {
-          return res.status(400).json({
-            error: `Record [${i}] (${item.id || 'unknown'}) missing required fields: ${missing.join(', ')}`,
-          });
-        }
-        const invalid = invalidApplicationEnumFields(item);
-        if (invalid.length > 0) {
-          return res.status(400).json({
-            error: `Record [${i}] (${item.id}) has invalid enum values: ${invalid.join(', ')}`,
-          });
-        }
-        const oversized = oversizedApplicationStringFields(item);
-        if (oversized.length > 0) {
-          return res.status(400).json({
-            error: `Record [${i}] (${item.id}) has oversized fields: ${oversized.join(', ')}`,
-          });
-        }
-        if (item.checklist !== undefined) {
-          if (!Array.isArray(item.checklist)) {
-            return res
-              .status(400)
-              .json({ error: `Record [${i}] (${item.id}) checklist must be an array` });
-          }
-          for (let j = 0; j < item.checklist.length; j++) {
-            if (!isValidChecklistItem(item.checklist[j])) {
-              return res.status(400).json({
-                error: `Record [${i}] (${item.id}) checklist item [${j}] is invalid`,
-              });
-            }
-          }
-        }
-        if (item.contacts !== undefined) {
-          if (!Array.isArray(item.contacts)) {
-            return res
-              .status(400)
-              .json({ error: `Record [${i}] (${item.id}) contacts must be an array` });
-          }
-          for (let j = 0; j < item.contacts.length; j++) {
-            if (!isValidContactItem(item.contacts[j])) {
-              return res.status(400).json({
-                error: `Record [${i}] (${item.id}) contact item [${j}] is invalid`,
-              });
-            }
-          }
-        }
-        if (item.history !== undefined) {
-          if (!Array.isArray(item.history)) {
-            return res
-              .status(400)
-              .json({ error: `Record [${i}] (${item.id}) history must be an array` });
-          }
-          for (let j = 0; j < item.history.length; j++) {
-            if (!isValidHistoryItem(item.history[j])) {
-              return res.status(400).json({
-                error: `Record [${i}] (${item.id}) history item [${j}] is invalid`,
-              });
-            }
-          }
-        }
+      const importValidation = validateImportApplicationRecords(rawApps);
+      if (!importValidation.ok) {
+        return res.status(importValidation.status).json(importValidation.body);
       }
 
       const db = getDb();

@@ -174,3 +174,100 @@ export function validateApplicationBody(
 
   return { ok: true, data: record };
 }
+
+export function validateImportApplicationRecords(
+  rawApps: unknown[],
+): { ok: true } | { ok: false; status: number; body: { error: string } } {
+  for (let i = 0; i < rawApps.length; i++) {
+    const item = rawApps[i] as Record<string, unknown>;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, status: 400, body: { error: `Record [${i}] must be an object` } };
+    }
+    const missing = missingRequiredStringFields(item, APPLICATION_REQUIRED_FIELDS);
+    if (missing.length > 0) {
+      return {
+        ok: false,
+        status: 400,
+        body: {
+          error: `Record [${i}] (${item.id || 'unknown'}) missing required fields: ${missing.join(', ')}`,
+        },
+      };
+    }
+    const invalid = invalidApplicationEnumFields(item);
+    if (invalid.length > 0) {
+      return {
+        ok: false,
+        status: 400,
+        body: {
+          error: `Record [${i}] (${item.id}) has invalid enum values: ${invalid.join(', ')}`,
+        },
+      };
+    }
+    const oversized = oversizedApplicationStringFields(item);
+    if (oversized.length > 0) {
+      return {
+        ok: false,
+        status: 400,
+        body: {
+          error: `Record [${i}] (${item.id}) has oversized fields: ${oversized.join(', ')}`,
+        },
+      };
+    }
+    if (item.checklist !== undefined) {
+      if (!Array.isArray(item.checklist)) {
+        return {
+          ok: false,
+          status: 400,
+          body: { error: `Record [${i}] (${item.id}) checklist must be an array` },
+        };
+      }
+      for (let j = 0; j < item.checklist.length; j++) {
+        if (!isValidChecklistItem(item.checklist[j])) {
+          return {
+            ok: false,
+            status: 400,
+            body: { error: `Record [${i}] (${item.id}) checklist item [${j}] is invalid` },
+          };
+        }
+      }
+    }
+    if (item.contacts !== undefined) {
+      if (!Array.isArray(item.contacts)) {
+        return {
+          ok: false,
+          status: 400,
+          body: { error: `Record [${i}] (${item.id}) contacts must be an array` },
+        };
+      }
+      for (let j = 0; j < item.contacts.length; j++) {
+        if (!isValidContactItem(item.contacts[j])) {
+          return {
+            ok: false,
+            status: 400,
+            body: { error: `Record [${i}] (${item.id}) contact item [${j}] is invalid` },
+          };
+        }
+      }
+    }
+    if (item.history !== undefined) {
+      if (!Array.isArray(item.history)) {
+        return {
+          ok: false,
+          status: 400,
+          body: { error: `Record [${i}] (${item.id}) history must be an array` },
+        };
+      }
+      for (let j = 0; j < item.history.length; j++) {
+        if (!isValidHistoryItem(item.history[j])) {
+          return {
+            ok: false,
+            status: 400,
+            body: { error: `Record [${i}] (${item.id}) history item [${j}] is invalid` },
+          };
+        }
+      }
+    }
+  }
+
+  return { ok: true };
+}

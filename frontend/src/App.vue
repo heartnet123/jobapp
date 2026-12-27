@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
-import type { JobApplication, Stage, Contact } from '@jobapp/shared';
+import type { JobApplication, Stage, Contact, UserProfile } from '@jobapp/shared';
 import ApplicationDrawer from './components/ApplicationDrawer.vue';
 import Toast from './components/Toast.vue';
 import { STAGE_ICONS, STAGES } from '@jobapp/shared';
@@ -58,11 +58,7 @@ let notificationInterval: number | undefined;
 
 async function loadApplications() {
   try {
-    const res = await fetch('/api/applications');
-    if (!res.ok) {
-      throw new Error(`Failed to fetch from SQLite: ${res.statusText}`);
-    }
-    applications.value = await res.json();
+    applications.value = await fetchJson<JobApplication[]>('/api/applications');
   } catch (err) {
     console.error('Failed to load applications from SQLite database:', err);
     applications.value = [];
@@ -75,15 +71,12 @@ onMounted(async () => {
 
   // Load active profile info
   try {
-    const profilesRes = await fetch('/api/profiles');
-    if (profilesRes.ok) {
-      const list = await profilesRes.json();
-      const storedActiveId = localStorage.getItem('active_profile_id');
-      const active = list && list.length > 0 ? (list.find((p: any) => p.id === storedActiveId) || list[0]) : null;
-      if (active) {
-        activeProfileName.value = active.fullName || 'John Doe';
-        activeProfileTitle.value = active.title || 'Professional Pro';
-      }
+    const list = await fetchJson<UserProfile[]>('/api/profiles');
+    const storedActiveId = localStorage.getItem('active_profile_id');
+    const active = list.length > 0 ? (list.find((p) => p.id === storedActiveId) || list[0]) : null;
+    if (active) {
+      activeProfileName.value = active.fullName || 'John Doe';
+      activeProfileTitle.value = active.title || 'Professional Pro';
     }
   } catch (err) {
     console.warn('Could not fetch active profile on mount', err);
@@ -123,12 +116,7 @@ async function saveApplication(appData: JobApplication, isNew: boolean): Promise
 }
 
 async function deleteApplication(id: string) {
-  const res = await fetch(`/api/applications/${id}`, {
-    method: 'DELETE',
-  });
-  if (!res.ok) {
-    throw new Error(`Failed to delete from SQLite: ${res.statusText}`);
-  }
+  await fetchJson(`/api/applications/${id}`, { method: 'DELETE' });
 }
 
 // -------------------------------------------------------------
