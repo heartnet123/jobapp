@@ -8,6 +8,7 @@ import type {
     GmailAutomationStatus,
 } from "@jobapp/shared";
 import { formatRelativeTime } from "../utils";
+import { fetchJson } from "../api/client";
 
 const props = defineProps<{
     applications: JobApplication[];
@@ -168,15 +169,6 @@ const pendingQueue = computed(() =>
 const resolvedQueue = computed(() =>
     queue.value.filter((item) => item.status !== "pending").slice(0, 8),
 );
-
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-    const res = await fetch(url, init);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-        throw new Error(data.error || res.statusText);
-    }
-    return data as T;
-}
 
 async function refreshAutomation() {
     const [nextStatus, nextCodexStatus, nextQueue] = await Promise.all([
