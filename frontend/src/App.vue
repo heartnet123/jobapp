@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
-import type { JobApplication, Stage, Contact, UserProfile } from '@jobapp/shared';
+import type { UserProfile } from '@jobapp/shared';
 import ApplicationDrawer from './components/ApplicationDrawer.vue';
 import Toast from './components/Toast.vue';
-import { STAGE_ICONS, STAGES } from '@jobapp/shared';
-import { getTodayString, isReminderDue, stageClass } from './utils';
 import { fetchJson } from './api/client';
+import { useToast } from './composables/useToast';
+import { useApplications } from './composables/useApplications';
+import { useApplicationFilters } from './composables/useApplicationFilters';
+import { useReminders } from './composables/useReminders';
 
 // Active User Profile info for sidebar & header
 const activeProfileName = ref('John Doe');
@@ -27,87 +29,51 @@ const avatarInitials = computed(() => {
 );
 
 
-// -------------------------------------------------------------
-// TOAST STATE & UTILITIES
-// -------------------------------------------------------------
-interface ToastNotification {
-  id: string;
-  message: string;
-  type: 'success' | 'info' | 'error';
-}
+const { toasts, showToast, removeToast } = useToast();
 
-const toasts = ref<ToastNotification[]>([]);
-let toastCounter = 0;
+const {
+  applications,
+  isDrawerOpen,
+  selectedApplication,
+  loadApplications,
+  openNewEntry,
+  openEditEntry,
+  handleSave,
+  handleDelete,
+  handleUpdateStage,
+  withApplicationSaveLock,
+} = useApplications(showToast);
 
-function showToast(message: string, type: 'success' | 'info' | 'error' = 'success') {
-  const id = `toast-${Date.now()}-${++toastCounter}`;
-  toasts.value.push({ id, message, type });
-}
+const {
+  activeTab,
+  searchQuery,
+  sortBy,
+  sortOrder,
+  handleSort,
+  filteredApplications,
+  searchFilteredApplications,
+  tabs,
+} = useApplicationFilters(applications);
 
-function removeToast(id: string) {
-  toasts.value = toasts.value.filter((t) => t.id !== id);
-}
-
-// -------------------------------------------------------------
-// CORE APPLICATIONS STATE & PERSISTENCE
-// -------------------------------------------------------------
-const defaultApplications: JobApplication[] = [];
-
-const applications = ref<JobApplication[]>([]);
-let notificationInterval: number | undefined;
-
-const applicationSaveTails = new Map<string, Promise<void>>();
-
-async function withApplicationSaveLock<T>(
-  applicationId: string,
-  fn: () => Promise<T>,
-): Promise<T> {
-  const previous = applicationSaveTails.get(applicationId) ?? Promise.resolve();
-  let releaseTail!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    releaseTail = resolve;
-  });
-  const tail = previous.then(() => gate);
-  applicationSaveTails.set(applicationId, tail);
-  await previous;
-  try {
-    return await fn();
-  } finally {
-    releaseTail();
-    if (applicationSaveTails.get(applicationId) === tail) {
-      applicationSaveTails.delete(applicationId);
-    }
-  }
-}
-
-function mergeDrawerApplicationSave(
-  latest: JobApplication | undefined,
-  incoming: JobApplication,
-): JobApplication {
-  if (!latest) {
-    return incoming;
-  }
-  return {
-    ...latest,
-    ...incoming,
-    id: latest.id,
-  };
-}
-
-async function loadApplications() {
-  try {
-    applications.value = await fetchJson<JobApplication[]>('/api/applications');
-  } catch (err) {
-    console.error('Failed to load applications from SQLite database:', err);
-    applications.value = [];
-    showToast('Cannot connect to SQLite database. Please start the daemon and refresh.', 'error');
-  }
-}
+const {
+  isNotificationsOpen,
+  desktopNotificationsEnabled,
+  notificationContainerRef,
+  categorizedReminders,
+  dueRemindersCount,
+  showNotificationBar,
+  dismissNotificationBar,
+  toggleNotificationsDropdown,
+  dismissReminder,
+  handleNotificationClick,
+  toggleDesktopNotifications,
+  setupReminderListeners,
+  teardownReminderListeners,
+} = useReminders(applications, showToast, withApplicationSaveLock, openEditEntry);
 
 onMounted(async () => {
   await loadApplications();
 
-  // Load active profile info
   try {
     const list = await fetchJson<UserProfile[]>('/api/profiles');
     const storedActiveId = localStorage.getItem('active_profile_id');
@@ -120,46 +86,14 @@ onMounted(async () => {
     console.warn('Could not fetch active profile on mount', err);
   }
 
-  // Initialize follow-up notifications
-  checkNotificationPermission();
-  setTimeout(() => {
-    triggerBrowserNotifications();
-  }, 1000);
-
-  // Background reminder notifications check every 5 minutes
-  notificationInterval = window.setInterval(() => {
-    triggerBrowserNotifications();
-  }, 5 * 60 * 1000);
-
-  document.addEventListener('click', handleDocumentClick);
-  document.addEventListener('keydown', handleNotificationKeydown);
+  setupReminderListeners();
 });
 
 onUnmounted(() => {
-  if (notificationInterval) {
-    clearInterval(notificationInterval);
-  }
-  document.removeEventListener('click', handleDocumentClick);
-  document.removeEventListener('keydown', handleNotificationKeydown);
+  teardownReminderListeners();
 });
 
-async function saveApplication(appData: JobApplication, isNew: boolean): Promise<JobApplication> {
-  const url = isNew ? '/api/applications' : `/api/applications/${appData.id}`;
-  const method = isNew ? 'POST' : 'PUT';
-  return fetchJson<JobApplication>(url, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(appData),
-  });
-}
-
-async function deleteApplication(id: string) {
-  await fetchJson(`/api/applications/${id}`, { method: 'DELETE' });
-}
-
-// -------------------------------------------------------------
-// ROUTING & NAVIGATION VIEWS
-// -------------------------------------------------------------
+// Routing & navigation
 type ViewLabel = 'Overview' | 'Pipeline' | 'Analytics' | 'Automation' | 'Profile';
 
 const router = useRouter();
@@ -191,395 +125,6 @@ function setView(view: ViewLabel) {
     'Profile': 'Profile'
   };
   router.push({ name: nameMap[view] });
-}
-
-// -------------------------------------------------------------
-// FILTER, SEARCH, & SORT LOGIC
-// -------------------------------------------------------------
-const tabs = ['All', ...STAGES] as const;
-type Tab = (typeof tabs)[number];
-
-const activeTab = ref<Tab>('All');
-const searchQuery = ref('');
-
-// Sort State & Session Persistence
-type SortKey = 'company' | 'stage' | 'location' | 'salary' | 'date';
-type SortOrder = 'asc' | 'desc';
-
-const sortBy = ref<SortKey>((sessionStorage.getItem('job_tracker_sort_by') as SortKey) || 'date');
-const sortOrder = ref<SortOrder>((sessionStorage.getItem('job_tracker_sort_order') as SortOrder) || 'desc');
-
-function handleSort(key: SortKey) {
-  if (sortBy.value === key) {
-    sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc';
-  } else {
-    sortBy.value = key;
-    sortOrder.value = (key === 'date' || key === 'salary') ? 'desc' : 'asc';
-  }
-  sessionStorage.setItem('job_tracker_sort_by', sortBy.value);
-  sessionStorage.setItem('job_tracker_sort_order', sortOrder.value);
-}
-
-// Robust Parsers for Sorting
-function parseDate(dateStr: string): number {
-  if (!dateStr) return 0;
-  
-  // Try standard Date parsing first
-  const parsed = Date.parse(dateStr);
-  if (!isNaN(parsed)) {
-    return parsed;
-  }
-
-  // Custom fallback for "MMM DD" or "MMM D" formats (e.g. "Nov 12", "Oct 28")
-  const months: Record<string, number> = {
-    jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
-    jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11
-  };
-
-  const parts = dateStr.trim().toLowerCase().split(/\s+/);
-  if (parts.length === 2) {
-    const monthName = parts[0].substring(0, 3);
-    const day = parseInt(parts[1], 10);
-    if (months[monthName] !== undefined && !isNaN(day)) {
-      const year = new Date().getFullYear();
-      return new Date(year, months[monthName], day).getTime();
-    }
-  }
-
-  return 0;
-}
-
-function parseSalary(salaryStr: string): number {
-  if (!salaryStr) return 0;
-  const normalized = salaryStr.toLowerCase().trim();
-  if (normalized === 'tbd' || normalized === 'unknown') return 0;
-
-  const match = normalized.match(/([0-9.]+)\s*(k|m)?/);
-  if (match) {
-    const value = parseFloat(match[1]);
-    if (isNaN(value)) return 0;
-    const multiplierStr = match[2];
-    let multiplier = 1;
-    if (multiplierStr === 'k') {
-      multiplier = 1000;
-    } else if (multiplierStr === 'm') {
-      multiplier = 1000000;
-    }
-    return value * multiplier;
-  }
-  return 0;
-}
-
-const filteredApplications = computed(() => {
-  const query = searchQuery.value.trim().toLowerCase();
-
-  const temp = applications.value.filter((application) => {
-    // Stage filtering (only relevant for Table Overview tab)
-    const matchesTab = activeTab.value === 'All' || application.stage === activeTab.value;
-
-    // Search query filtering
-    const matchesSearch =
-      !query ||
-      application.company.toLowerCase().includes(query) ||
-      application.role.toLowerCase().includes(query) ||
-      (application.location && application.location.toLowerCase().includes(query));
-
-    return matchesTab && matchesSearch;
-  });
-
-  return temp.sort((a, b) => {
-    let valA: any = '';
-    let valB: any = '';
-
-    if (sortBy.value === 'company') {
-      valA = a.company.toLowerCase();
-      valB = b.company.toLowerCase();
-    } else if (sortBy.value === 'stage') {
-      const stageOrderMap: Record<Stage, number> = {
-        'Applied': 1,
-        'Take-home': 2,
-        'Interview': 3,
-        'Offer': 4,
-        'Rejected': 5
-      };
-      valA = stageOrderMap[a.stage] || 0;
-      valB = stageOrderMap[b.stage] || 0;
-    } else if (sortBy.value === 'location') {
-      valA = (a.location || 'Remote').toLowerCase();
-      valB = (b.location || 'Remote').toLowerCase();
-    } else if (sortBy.value === 'salary') {
-      valA = parseSalary(a.salary);
-      valB = parseSalary(b.salary);
-    } else if (sortBy.value === 'date') {
-      valA = parseDate(a.date);
-      valB = parseDate(b.date);
-    }
-
-    if (valA < valB) return sortOrder.value === 'asc' ? -1 : 1;
-    if (valA > valB) return sortOrder.value === 'asc' ? 1 : -1;
-
-    // Tie-breaker: sort by Date descending, then ID descending
-    if (sortBy.value !== 'date') {
-      const dateA = parseDate(a.date);
-      const dateB = parseDate(b.date);
-      if (dateA !== dateB) return dateB - dateA;
-    }
-    return b.id.localeCompare(a.id);
-  });
-});
-
-// Used inside Kanban board view which groups itself by stage, but can still filter cards by search query
-const searchFilteredApplications = computed(() => {
-  const query = searchQuery.value.trim().toLowerCase();
-  if (!query) return applications.value;
-
-  return applications.value.filter(
-    (app) =>
-      app.company.toLowerCase().includes(query) ||
-      app.role.toLowerCase().includes(query) ||
-      (app.location && app.location.toLowerCase().includes(query))
-  );
-});
-
-// -------------------------------------------------------------
-// DRAWER / FORM ACTIONS (ADD, EDIT, DELETE)
-// -------------------------------------------------------------
-const isDrawerOpen = ref(false);
-const selectedApplication = ref<JobApplication | null>(null);
-
-function openNewEntry() {
-  selectedApplication.value = null; // Create Mode
-  isDrawerOpen.value = true;
-}
-
-function openEditEntry(app: JobApplication) {
-  selectedApplication.value = app; // Edit Mode
-  isDrawerOpen.value = true;
-}
-
-async function handleSave(updatedApp: JobApplication) {
-  const index = applications.value.findIndex((a) => a.id === updatedApp.id);
-  const isNew = index === -1;
-
-  try {
-    await withApplicationSaveLock(updatedApp.id, async () => {
-      const latest = applications.value.find((a) => a.id === updatedApp.id);
-      const body = isNew ? updatedApp : mergeDrawerApplicationSave(latest, updatedApp);
-      const saved = await saveApplication(body, isNew);
-      const currentIndex = applications.value.findIndex((a) => a.id === saved.id);
-      if (currentIndex === -1) {
-        applications.value.unshift(saved);
-      } else {
-        applications.value[currentIndex] = saved;
-      }
-      showToast(
-        isNew ? `Added entry for ${saved.company}` : `Updated entry for ${saved.company}`,
-        'success',
-      );
-      isDrawerOpen.value = false;
-    });
-  } catch (err) {
-    console.error('Failed to save application:', err);
-    showToast('Failed to save application. Please try again.', 'error');
-  }
-}
-
-async function handleDelete(id: string) {
-  const appToDelete = applications.value.find((a) => a.id === id);
-  if (appToDelete) {
-    applications.value = applications.value.filter((a) => a.id !== id);
-    showToast(`Deleted ${appToDelete.company} tracking`, 'info');
-    await deleteApplication(id);
-  }
-  isDrawerOpen.value = false;
-}
-
-async function handleUpdateStage(id: string, newStage: Stage) {
-  try {
-    await withApplicationSaveLock(id, async () => {
-      const index = applications.value.findIndex((a) => a.id === id);
-      if (index === -1) {
-        return;
-      }
-      const app = applications.value[index];
-      const oldStage = app.stage;
-      if (oldStage === newStage) {
-        return;
-      }
-      const saved = await saveApplication({ ...app, stage: newStage }, false);
-      const savedIndex = applications.value.findIndex((a) => a.id === id);
-      if (savedIndex !== -1) {
-        applications.value[savedIndex] = saved;
-      }
-      showToast(`${saved.company} stage moved from ${oldStage} → ${newStage}`, 'success');
-    });
-  } catch (err) {
-    console.error('Failed to update stage:', err);
-    showToast('Failed to update stage. Please try again.', 'error');
-  }
-}
-
-
-
-// -------------------------------------------------------------
-// NOTIFICATIONS CENTER & BROWSER NOTIFICATIONS
-// -------------------------------------------------------------
-const isNotificationsOpen = ref(false);
-const desktopNotificationsEnabled = ref(false);
-
-const categorizedReminders = computed(() => {
-  const todayStr = getTodayString();
-  const overdue: JobApplication[] = [];
-  const today: JobApplication[] = [];
-
-  applications.value.forEach((app) => {
-    if (app.reminderDate) {
-      if (app.reminderDate < todayStr) {
-        overdue.push(app);
-      } else if (app.reminderDate === todayStr) {
-        today.push(app);
-      }
-    }
-  });
-
-  return { overdue, today };
-});
-
-const dueRemindersCount = computed(() => {
-  return categorizedReminders.value.overdue.length + categorizedReminders.value.today.length;
-});
-
-const dismissedHash = ref(sessionStorage.getItem('job_tracker_dismissed_reminders_hash') || '');
-
-const currentDueHash = computed(() => {
-  const ids = [
-    ...categorizedReminders.value.overdue.map(a => a.id),
-    ...categorizedReminders.value.today.map(a => a.id)
-  ];
-  return ids.sort().join(',');
-});
-
-const showNotificationBar = computed(() => {
-  if (dueRemindersCount.value === 0) return false;
-  return dismissedHash.value !== currentDueHash.value;
-});
-
-function dismissNotificationBar() {
-  dismissedHash.value = currentDueHash.value;
-  sessionStorage.setItem('job_tracker_dismissed_reminders_hash', currentDueHash.value);
-}
-
-const notificationContainerRef = ref<HTMLElement | null>(null);
-
-function handleDocumentClick(e: MouseEvent) {
-  if (isNotificationsOpen.value && notificationContainerRef.value && !notificationContainerRef.value.contains(e.target as Node)) {
-    isNotificationsOpen.value = false;
-  }
-}
-
-function handleNotificationKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && isNotificationsOpen.value) {
-    isNotificationsOpen.value = false;
-  }
-}
-
-function toggleNotificationsDropdown() {
-  isNotificationsOpen.value = !isNotificationsOpen.value;
-}
-
-async function dismissReminder(appId: string) {
-  try {
-    await withApplicationSaveLock(appId, async () => {
-      const index = applications.value.findIndex((app) => app.id === appId);
-      if (index === -1) {
-        return;
-      }
-      const app = applications.value[index];
-      const body = { ...app };
-      delete body.reminderDate;
-      const saved = await saveApplication(body, false);
-      applications.value[index] = saved;
-      showToast(`Reminder cleared for ${saved.company}`, 'info');
-    });
-  } catch (err) {
-    console.error('Failed to clear reminder:', err);
-    showToast('Failed to clear reminder. Please try again.', 'error');
-  }
-}
-
-function handleNotificationClick(app: JobApplication) {
-  openEditEntry(app);
-  isNotificationsOpen.value = false;
-}
-
-function checkNotificationPermission() {
-  if ('Notification' in window) {
-    const pref = localStorage.getItem('job_tracker_desktop_notif_pref');
-    desktopNotificationsEnabled.value = Notification.permission === 'granted' && pref === 'true';
-  }
-}
-
-async function toggleDesktopNotifications() {
-  if (!('Notification' in window)) {
-    showToast('Browser notifications not supported by this browser', 'error');
-    return;
-  }
-
-  if (Notification.permission === 'denied') {
-    showToast('Notifications are blocked by your browser settings. Please enable them manually.', 'error');
-    return;
-  }
-
-  if (Notification.permission === 'granted') {
-    const isCurrentlyEnabled = desktopNotificationsEnabled.value;
-    localStorage.setItem('job_tracker_desktop_notif_pref', String(!isCurrentlyEnabled));
-    desktopNotificationsEnabled.value = !isCurrentlyEnabled;
-    showToast(desktopNotificationsEnabled.value ? 'Desktop notifications enabled' : 'Desktop notifications muted', 'info');
-  } else {
-    const permission = await Notification.requestPermission();
-    if (permission === 'granted') {
-      localStorage.setItem('job_tracker_desktop_notif_pref', 'true');
-      desktopNotificationsEnabled.value = true;
-      showToast('Desktop notifications enabled!', 'success');
-      new Notification('🔔 Job Tracker Reminders Enabled', {
-        body: 'We will notify you when it is time to follow up on your applications!',
-      });
-    } else {
-      localStorage.setItem('job_tracker_desktop_notif_pref', 'false');
-      desktopNotificationsEnabled.value = false;
-      showToast('Notification permission denied', 'info');
-    }
-  }
-}
-
-function triggerBrowserNotifications() {
-  if (!('Notification' in window) || Notification.permission !== 'granted') return;
-  if (localStorage.getItem('job_tracker_desktop_notif_pref') === 'false') return;
-
-  const dueApps = applications.value.filter((app) => isReminderDue(app));
-  if (dueApps.length === 0) return;
-
-  const notifiedAppsCached = sessionStorage.getItem('job_tracker_notified_apps');
-  const notifiedAppIds = notifiedAppsCached ? JSON.parse(notifiedAppsCached) : [];
-
-  const newDueApps = dueApps.filter((app) => !notifiedAppIds.includes(app.id));
-
-  if (newDueApps.length > 0) {
-    if (newDueApps.length === 1) {
-      const app = newDueApps[0];
-      new Notification(`🔔 Follow up: ${app.company}`, {
-        body: `Reminder to follow up for the ${app.role} position today!`,
-        tag: app.id,
-      });
-    } else {
-      new Notification(`🔔 Job Follow-up Reminders`, {
-        body: `You have ${newDueApps.length} applications due for a follow-up today!`,
-      });
-    }
-
-    const updatedNotified = [...notifiedAppIds, ...newDueApps.map((a) => a.id)];
-    sessionStorage.setItem('job_tracker_notified_apps', JSON.stringify(updatedNotified));
-  }
 }
 </script>
 
