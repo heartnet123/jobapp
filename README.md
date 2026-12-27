@@ -42,7 +42,7 @@ flowchart LR
 - **Profiles and resumes**: Multiple candidate profiles; upload a PDF and extract name, title, email, phone, and bio locally with `pdf-parse`.
 - **Import and export**: Download JSON or CSV snapshots; restore JSON with a `skip` or `overwrite` conflict policy.
 - **Gmail automation**: OAuth-connected inbox polling (default every 10 minutes) with a heuristic prefilter for job-related mail.
-- **AI classification**: NVIDIA NIM or ChatGPT Plus / Codex OAuth. Message text is redacted (emails, URLs, phones, secrets) before it is sent to a model.
+- **AI classification**: NVIDIA NIM or ChatGPT Plus / Codex OAuth. Message text is pattern-redacted (emails, URLs, phones, and secrets with a recognized label such as `token` or `password`) before it is sent to a model. Redaction can miss sensitive text, such as unlabeled API keys.
 - **Human review queue**: High-confidence decisions can create or reject applications automatically; uncertain mail waits for apply, ignore, or link.
 
 ## Getting started
@@ -124,15 +124,18 @@ docker compose up -d --build
 
 The Compose file runs the API on port `3001` and stores SQLite in the `backend-data` volume. It does not pass Gmail or LLM credentials; add those environment variables if you want automation inside the containers.
 
+The example OAuth redirects use host port `1455`, while Compose publishes the API on `3001`. For those redirects, map host `1455` to container `3001` (`1455:3001`), or set container-specific redirect URIs that match the published ports. Nginx on `8080` proxies `/api/` only, so Codex `/auth/callback` must hit the backend port directly.
+
 Stop the stack with `docker compose down`.
 
 ## Optional: Gmail and AI automation
 
-1. In [Google Cloud Console](https://console.cloud.google.com), enable the Gmail API, create a Web OAuth client, and add the redirect URI from `.env` (for example `http://localhost:1455/api/gmail/oauth/callback`).
+1. In [Google Cloud Console](https://console.cloud.google.com), enable the Gmail API, create a Web OAuth client, and add the redirect URI from `.env` (for example `http://localhost:1455/api/gmail/oauth/callback`). Copy the client ID and secret into `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in `.env`. The example file still has placeholder values.
 2. Choose a classifier:
    - **Codex / ChatGPT Plus**: keep the Codex client id and redirect URI from `.env.example`, then connect from the Automation view. You can also import a local Codex CLI login.
    - **NVIDIA NIM**: create a key at [build.nvidia.com](https://build.nvidia.com/) and set `NVIDIA_NIM_API_KEY`.
-3. Open **Automation**, connect Gmail, pick a provider, and run a scan. Background polling starts only when Gmail OAuth and at least one classifier are configured.
+3. Restart the backend after changing automation variables in `.env`. The process reads `.env` at startup.
+4. Open **Automation**, connect Gmail, pick a provider, and run a scan. Background polling starts only when Gmail OAuth and at least one classifier are configured.
 
 > [!IMPORTANT]
 > Inbox polling needs both Gmail credentials and a classifier. The rest of the app does not.
