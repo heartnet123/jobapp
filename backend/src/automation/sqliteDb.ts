@@ -1,7 +1,19 @@
-import type { Database } from 'sqlite';
-import type sqlite3 from 'sqlite3';
-
-export type SqliteDb = Database<sqlite3.Database, sqlite3.Statement>;
+export type SqliteDb = {
+  run: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<{ changes?: number }>;
+  get: <T = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[],
+  ) => Promise<T | undefined>;
+  all: <T = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[],
+  ) => Promise<T[]>;
+  exec: (sql: string) => Promise<unknown>;
+  close?: () => Promise<unknown>;
+};
 
 export function nowIso(): string {
   return new Date().toISOString();

@@ -1,6 +1,5 @@
 import { Router } from 'express';
-import type { Database } from 'sqlite';
-import type sqlite3 from 'sqlite3';
+import type { SqliteDb } from '../automation/sqliteDb.ts';
 import {
   abortEmailAutomationScan,
   applyAutomationQueueItem,
@@ -21,8 +20,6 @@ import {
   streamCodexResponse,
   testClassifierConnection,
 } from '../automation/emailAutomationService.ts';
-
-type SqliteDb = Database<sqlite3.Database, sqlite3.Statement>;
 
 type AutomationRouterDeps = {
   getDb: () => SqliteDb;

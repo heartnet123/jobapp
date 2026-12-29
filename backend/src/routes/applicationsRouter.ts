@@ -1,7 +1,6 @@
 import { Router } from 'express';
-import type { Database } from 'sqlite';
-import type sqlite3 from 'sqlite3';
 import type { ApplicationExport, JobApplication } from '@jobapp/shared';
+import type { SqliteDb } from '../automation/sqliteDb.ts';
 import { formatApplicationsCsv } from '../domain/applicationExportCsv.ts';
 import { mapApplicationRow } from '../domain/mapApplicationRow.ts';
 import {
@@ -9,8 +8,6 @@ import {
   withCreationHistoryIfMissing,
 } from '../domain/prepareApplicationPersistence.ts';
 import { validateApplicationBody, validateImportApplicationRecords } from '../domain/validateApplication.ts';
-
-type SqliteDb = Database<sqlite3.Database, sqlite3.Statement>;
 
 type ApplicationsRouterDeps = {
   getDb: () => SqliteDb;

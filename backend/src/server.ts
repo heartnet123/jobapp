@@ -1,12 +1,12 @@
 import express from "express";
-import cors from "cors";
 import http from "http";
 import { WebSocketServer, WebSocket } from "ws";
-import { open, Database } from "sqlite";
-import sqlite3 from "sqlite3";
 import path from "path";
 import fs from "node:fs";
 import { fileURLToPath } from "url";
+import { getIdentity } from "../../cursor/identity.ts";
+import { openPostgresDb } from "./postgresDb.ts";
+import type { SqliteDb } from "./automation/sqliteDb.ts";
 
 // ES Module dirname resolution
 const __filename = fileURLToPath(import.meta.url);
@@ -73,7 +73,6 @@ function getDbPath(): string {
 let DB_PATH = getDbPath();
 
 const app = express();
-app.use(cors());
 const defaultJson = express.json();
 const largeJson = express.json({ limit: process.env.JSON_BODY_LIMIT || "10mb" });
 app.use((req, res, next) => {
@@ -87,15 +86,7 @@ app.use((req, res, next) => {
   return defaultJson(req, res, next);
 });
 
-// Pure backend API server only - do not serve frontend assets
-app.use((req, res, next) => {
-  if (req.path.startsWith("/api") || req.path === "/auth/callback") {
-    return next();
-  }
-  res.status(404).json({ error: "Not Found" });
-});
-
-let db: Database<sqlite3.Database, sqlite3.Statement>;
+let db: SqliteDb;
 let automationInterval: NodeJS.Timeout | undefined;
 
 let writeQueue: Promise<unknown> = Promise.resolve();
@@ -124,16 +115,42 @@ function oauthSuccessHtml(provider: string) {
 }
 
 // Initialize database
+function usesPostgres(): boolean {
+  return (
+    process.env.NODE_ENV !== "test" &&
+    Boolean(process.env.DATABASE_URL?.trim())
+  );
+}
+
 async function initDb(customDbPath?: string) {
+  if (usesPostgres()) {
+    db = openPostgresDb(process.env.DATABASE_URL!.trim());
+    const schema = await fs.promises.readFile(
+      path.resolve(__dirname, "../../migrations/001_init.sql"),
+      "utf8",
+    );
+    await db.exec(schema);
+    await ensureEmailAutomationTables(db);
+    return;
+  }
+
+  if (process.env.CURSOR_APP_ID?.trim() && process.env.NODE_ENV !== "test") {
+    throw new Error(
+      "DATABASE_URL is not set: declare the database in cursor-app.json and publish again",
+    );
+  }
+
   if (customDbPath) {
     DB_PATH = customDbPath;
   } else {
     DB_PATH = getDbPath();
   }
-  db = await open({
+  const { open } = await import("sqlite");
+  const sqlite3 = (await import("sqlite3")).default;
+  db = (await open({
     filename: DB_PATH,
     driver: sqlite3.Database,
-  });
+  })) as SqliteDb;
 
   await db.exec(`
     CREATE TABLE IF NOT EXISTS applications (
@@ -169,6 +186,40 @@ async function initDb(customDbPath?: string) {
 
   await ensureEmailAutomationTables(db);
 }
+
+let ready: Promise<void> | null = null;
+export function ensureReady() {
+  ready ??= (async () => {
+    if (db) return;
+    validateNimEnvConfig();
+    await initDb();
+  })().catch((error) => {
+    ready = null;
+    throw error;
+  });
+  return ready;
+}
+
+app.use(async (_req, res, next) => {
+  try {
+    await ensureReady();
+    next();
+  } catch (error) {
+    console.error("Backend failed to initialize:", error);
+    res.status(500).json({ error: "Backend failed to initialize" });
+  }
+});
+
+app.use("/api", async (req, res, next) => {
+  if (!process.env.CURSOR_APP_ID?.trim() || req.path === "/health") {
+    return next();
+  }
+  const identity = await getIdentity(req);
+  if (!identity.verified) {
+    return res.status(401).json({ error: "Sign in to open this tracker" });
+  }
+  return next();
+});
 
 // REST API Endpoints
 
@@ -327,6 +378,26 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
   next(err);
 });
 
+const frontendDist = path.resolve(__dirname, "../../frontend/dist");
+const publicDir = path.resolve(__dirname, "../../public");
+for (const dir of [publicDir, frontendDist]) {
+  if (fs.existsSync(dir)) {
+    app.use(express.static(dir));
+  }
+}
+app.get(/.*/, (req, res, next) => {
+  if (req.path.startsWith("/api") || req.path === "/auth/callback") {
+    return next();
+  }
+  const index = [publicDir, frontendDist]
+    .map((dir) => path.join(dir, "index.html"))
+    .find((file) => fs.existsSync(file));
+  if (!index) {
+    return res.status(404).json({ error: "Not Found" });
+  }
+  return res.sendFile(index);
+});
+
 // Create combined HTTP & WebSocket server
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
@@ -416,14 +487,19 @@ function setupGracefulShutdown() {
 }
 
 // Start the server
-async function start() {
+export async function startServer() {
   try {
-    validateNimEnvConfig();
-    await initDb();
-    console.log(`Backend: SQLite database initialized at ${DB_PATH}`);
-    server.listen(PORT, () => {
-      console.log(`Backend: REST and WS Server listening on port ${PORT}`);
-    });
+    await ensureReady();
+    console.log(
+      usesPostgres()
+        ? "Backend: Postgres database initialized"
+        : `Backend: SQLite database initialized at ${DB_PATH}`,
+    );
+    if (!server.listening) {
+      server.listen(PORT, () => {
+        console.log(`Backend: REST and WS Server listening on port ${PORT}`);
+      });
+    }
     if (process.env.NODE_ENV !== "test" && canStartGmailAutomation()) {
       const pollIntervalMs = Number(
         process.env.GMAIL_POLL_INTERVAL_MS || 10 * 60 * 1000,
@@ -450,8 +526,11 @@ async function start() {
 }
 
 // Support executing directly or being imported for testing
-if (process.argv[1] && process.argv[1].endsWith("server.ts")) {
-  start();
+if (
+  process.argv[1]?.replaceAll("\\", "/").endsWith("/backend/src/server.ts")
+) {
+  startServer();
 }
 
 export { app, server, initDb, db, DB_PATH, getDbPath };
+export default app;
